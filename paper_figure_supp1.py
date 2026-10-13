@@ -338,8 +338,6 @@ if __name__ == "__main__":
         ax.text(0.05, 0.95, label, transform=ax.transAxes, ha="center", fontsize=fontsize)
 
     # Annotate members 4 and 5
-    # axs[0].text(0.3, 0.9, "RRFS mem4, mem5", transform=axs[0].transAxes, ha="center", fontsize=fontsize-2)
-    # axs[1].text(0.75, 0.94, "RRFS mem4, mem5", transform=axs[1].transAxes, ha="center", fontsize=fontsize-2)
     axs[0].annotate(
         "RRFS mem1, RRFS mem4",
         xy=(0.48, 0.8),
@@ -360,6 +358,7 @@ if __name__ == "__main__":
         os.path.join(save_dir, f"fig_supp1_anecdotal.png"),
         dpi=300,
     )
+
     # %%
 
     # Extra plots to visualize the RRFS ensemble.
@@ -374,57 +373,59 @@ if __name__ == "__main__":
 
     fontsize = 16
     day = "2024-03-07"
-    # Plot all RRFS forecast products
-    fig, ax = plt.subplots(1, 1, figsize=(6, 6))
-    
-    ax.set_title(day)
-    _nwp_day = nwp_data.sel(valid_time=day)
-    _surfrad_day = surfrad_data.sel(valid_time=day)
+    days = pd.date_range("2024-03-07", "2024-07-21")
+    for day in days:
+        date = str(day.date())
+        fig, ax = plt.subplots(1, 1, figsize=(6, 6))
+        
+        ax.set_title(date)
+        _nwp_day = nwp_data.sel(valid_time=date)
+        _surfrad_day = surfrad_data.sel(valid_time=date)
 
-    ax.plot(
-        _surfrad_day.valid_time.dt.hour,
-        _surfrad_day,
-        label="SURFRAD",
-        color="black",
-        alpha=0.8,
-        linestyle="solid",
-        linewidth=1,
-    )
-
-    for _nwp_source in _nwp_day.nwp_source:
-
-        _forecast_data = _nwp_day.sel(nwp_source=_nwp_source)
-        if _nwp_source == "rrfs_control":
-            alpha = 0.8
-            linestyle = "solid"
-            color = "blue"
-        elif _nwp_source == "hrrr":
-            alpha = 0.8
-            linestyle = "solid"
-            color = "red"
-        else:
-            alpha = 0.5
-            linestyle = "dashed"
-            color = "blue"
         ax.plot(
-            _forecast_data.valid_time.dt.hour,
-            _forecast_data,
-            label=str(_nwp_source.values),
-            color=color,
-            alpha=alpha,
-            linestyle=linestyle,
+            _surfrad_day.valid_time.dt.hour,
+            _surfrad_day,
+            label="SURFRAD",
+            color="black",
+            alpha=0.8,
+            linestyle="solid",
             linewidth=1,
         )
 
-        # ax.set_ylim(-10, 1000)
-        ax.set_ylim(0, 1000)
-        ax.set_xlabel("Hour of the Day", fontsize=fontsize)
-        ax.set_ylabel("GHI (Wm$^{-2}$)", fontsize=fontsize)
-        ax.tick_params(axis="both", labelsize=fontsize - 4)
-        handles, labels = ax.get_legend_handles_labels()
-    ax.legend(
-        handles[:4],
-        ["Observations", "HRRR", "RRFS Control", "RRFS Members 1-5"],
-        loc="upper right",
-    )
+        for _nwp_source in _nwp_day.nwp_source:
+
+            _forecast_data = _nwp_day.sel(nwp_source=_nwp_source)
+            if _nwp_source == "rrfs_control":
+                alpha = 0.8
+                linestyle = "solid"
+                color = "blue"
+            elif _nwp_source == "hrrr":
+                alpha = 0.8
+                linestyle = "solid"
+                color = "red"
+            else:
+                alpha = 0.5
+                linestyle = "dashed"
+                color = "blue"
+            ax.plot(
+                _forecast_data.valid_time.dt.hour,
+                _forecast_data,
+                label=str(_nwp_source.values),
+                color=color,
+                alpha=alpha,
+                linestyle=linestyle,
+                linewidth=1,
+            )
+
+            # ax.set_ylim(-10, 1000)
+            ax.set_ylim(0, 1000)
+            ax.set_xlabel("Hour of the Day", fontsize=fontsize)
+            ax.set_ylabel("GHI (Wm$^{-2}$)", fontsize=fontsize)
+            ax.tick_params(axis="both", labelsize=fontsize - 4)
+            handles, labels = ax.get_legend_handles_labels()
+        ax.legend(
+            handles[:4],
+            ["Observations", "HRRR", "RRFS Control", "RRFS Members 1-5"],
+            loc="upper right",
+        )
 # %%

@@ -516,8 +516,8 @@ def classify_cloud_regime(
     return regime, csi_mean, csi_stddev, n_hours
 
 
-def sigmoid(x, A, alpha):
-    return A/(1 + np.exp(-alpha * x))
+def sigmoid(x, A, c_1):
+    return A/(1 + np.exp(-c_1 * x))
 
 
 def plot_diurnal_whiskerplot(
@@ -792,7 +792,7 @@ if __name__ == "__main__":
     broken_stddev_weight = 2.0
     broken_thresh_hrrr_correction = 0.02
     sunlit_zenith = 80
-    Afactor = 1.0
+    # Afactor = 1.0
 
     # The sunlit hours are selected by the SURFRAD solar zenith angle, so
     # that the observations and every forecast product are classified over
@@ -838,230 +838,687 @@ if __name__ == "__main__":
     )
     products = build_product_list(nwp_ds, nwp_products)
 
-    assignments_list = []
-    stddev_list = []
-    for surfrad_sitename in surfrad_sitenames_nondesert:
-        print(f"Processing {surfrad_sitename.upper()}")
-        utc_shift = utc_shift_dict[surfrad_sitename]
+    c_1 = 8.0
+    for Afactor in [1.0, 2.0, 4.0, 8.0, 16.0]:
+        assignments_list = []
+        stddev_list = []
+        for surfrad_sitename in surfrad_sitenames_nondesert:
+            print(f"Processing {surfrad_sitename.upper()}")
+            utc_shift = utc_shift_dict[surfrad_sitename]
 
-        surfrad_ds, surfrad_masks = load_and_mask_surfrad(
-            load_path,
-            surfrad_sitename,
-            data_datetime_start,
-            data_datetime_end,
-        )
-        surfrad_ds = surfrad_ds.load()
+            surfrad_ds, surfrad_masks = load_and_mask_surfrad(
+                load_path,
+                surfrad_sitename,
+                data_datetime_start,
+                data_datetime_end,
+            )
+            surfrad_ds = surfrad_ds.load()
 
-        # Select the site. The "location" coordinate is dropped because
-        # reindex_dataset reduces the coordinates it re-adds with a mean,
-        # which cannot be applied to a string coordinate.
-        site_nwp_ds = nwp_ds.sel(location=surfrad_sitename).drop_vars("location")
-        site_nwp_masks = nwp_masks.sel(location=surfrad_sitename).drop_vars("location")
+            # Select the site. The "location" coordinate is dropped because
+            # reindex_dataset reduces the coordinates it re-adds with a mean,
+            # which cannot be applied to a string coordinate.
+            site_nwp_ds = nwp_ds.sel(location=surfrad_sitename).drop_vars("location")
+            site_nwp_masks = nwp_masks.sel(location=surfrad_sitename).drop_vars("location")
 
-        # Collapse the forecast time dimension so the forecasts appear as
-        # a timeseries. The f020-f044 window is 24 hours wide and the
-        # record holds a single 12Z cycle per day, so each valid time
-        # belongs to exactly one cycle and this picks that cycle's value.
-        nwp_dayahead_ds = site_nwp_ds.sel(nwp_source=products)
-        nwp_dayahead_ds = nwp_dayahead_ds.sum(dim="time", min_count=1).load()
+            # Collapse the forecast time dimension so the forecasts appear as
+            # a timeseries. The f020-f044 window is 24 hours wide and the
+            # record holds a single 12Z cycle per day, so each valid time
+            # belongs to exactly one cycle and this picks that cycle's value.
+            nwp_dayahead_ds = site_nwp_ds.sel(nwp_source=products)
+            nwp_dayahead_ds = nwp_dayahead_ds.sum(dim="time", min_count=1).load()
 
-        # Add an ensemble average for the RRFS forecasts.
-        rrfs_mems = [i for i in list(nwp_dayahead_ds.nwp_source.values) if i != "hrrr"]
-        nwp_dayahead_ds, rrfsmems_mask = compute_nwp_ensemble_averages(
-            nwp_dayahead_ds,
-            rrfs_mems,
-            ens_name="rrfs_ensmean",
-            count_threshold=6,
-        )
-        nwp_dayahead_ds, rrfsmems_mask = compute_nwp_ensemble_averages(
-            nwp_dayahead_ds,
-            list(nwp_dayahead_ds.nwp_source.values),
-            ens_name="all_ensmean",
-            count_threshold=6,
-        )
+            # Add an ensemble average for the RRFS forecasts.
+            rrfs_mems = [i for i in list(nwp_dayahead_ds.nwp_source.values) if i != "hrrr"]
+            nwp_dayahead_ds, rrfsmems_mask = compute_nwp_ensemble_averages(
+                nwp_dayahead_ds,
+                rrfs_mems,
+                ens_name="rrfs_ensmean",
+                count_threshold=6,
+            )
+            nwp_dayahead_ds, rrfsmems_mask = compute_nwp_ensemble_averages(
+                nwp_dayahead_ds,
+                list(nwp_dayahead_ds.nwp_source.values),
+                ens_name="all_ensmean",
+                count_threshold=6,
+            )
 
-        nwp_mask = site_nwp_masks[nwp_var].sum(dim="time")
-        obs_mask = surfrad_masks[surfrad_var]
+            nwp_mask = site_nwp_masks[nwp_var].sum(dim="time")
+            obs_mask = surfrad_masks[surfrad_var]
 
-        surfrad_ds = surfrad_ds.where(nwp_mask > 0) # Mask identically to observations
+            surfrad_ds = surfrad_ds.where(nwp_mask > 0) # Mask identically to observations
 
-        # The sunlit mask, in local time, shared by both sides.
-        surfrad_sunlit = shift_and_reindex_time(
-            surfrad_ds[surfrad_var].where(obs_mask).load(),
-            # surfrad_ds[surfrad_var].where(obs_mask & (nwp_mask > 0)).load(),
-            surfrad_var,
-            "valid_time",
-            utc_shift=utc_shift,
-        )
-        sunlit_mask = surfrad_sunlit.zenith < sunlit_zenith
-        # The clear-sky reference is a coordinate of the observations
-        # rather than a data variable, so it is passed with the
-        # observations' own variable name. A coordinate selected on its
-        # own is carried along as a coordinate of itself, which would put
-        # two identically named columns into the frame that
-        # reindex_dataset builds and cannot be converted back to xarray.
-        clearsky_reindexed = shift_and_reindex_time(
-            surfrad_ds[surfrad_clearsky_var].where(obs_mask).load(),
-            surfrad_var,
-            "valid_time",
-            utc_shift=utc_shift,
-        )
+            # The sunlit mask, in local time, shared by both sides.
+            surfrad_sunlit = shift_and_reindex_time(
+                surfrad_ds[surfrad_var].where(obs_mask).load(),
+                # surfrad_ds[surfrad_var].where(obs_mask & (nwp_mask > 0)).load(),
+                surfrad_var,
+                "valid_time",
+                utc_shift=utc_shift,
+            )
+            sunlit_mask = surfrad_sunlit.zenith < sunlit_zenith
+            # The clear-sky reference is a coordinate of the observations
+            # rather than a data variable, so it is passed with the
+            # observations' own variable name. A coordinate selected on its
+            # own is carried along as a coordinate of itself, which would put
+            # two identically named columns into the frame that
+            # reindex_dataset builds and cannot be converted back to xarray.
+            clearsky_reindexed = shift_and_reindex_time(
+                surfrad_ds[surfrad_clearsky_var].where(obs_mask).load(),
+                surfrad_var,
+                "valid_time",
+                utc_shift=utc_shift,
+            )
 
-        # Observed cloud regime, the reference classification.
-        obs_csi = compute_clearsky_index(
-            surfrad_sunlit,
-            clearsky_reindexed,
-            sunlit_mask,
-        )
-        obs_regime, obs_csi_mean, obs_csi_stddev, obs_n_hours = classify_cloud_regime(
-            obs_csi,
-            clear_thresh=clear_thresh,
-            broken_thresh=broken_thresh,
-            broken_stddev_weight=broken_stddev_weight,
-            min_sunlit_hours=min_sunlit_hours,
-        )
+            # Observed cloud regime, the reference classification.
+            obs_csi = compute_clearsky_index(
+                surfrad_sunlit,
+                clearsky_reindexed,
+                sunlit_mask,
+            )
+            obs_regime, obs_csi_mean, obs_csi_stddev, obs_n_hours = classify_cloud_regime(
+                obs_csi,
+                clear_thresh=clear_thresh,
+                broken_thresh=broken_thresh,
+                broken_stddev_weight=broken_stddev_weight,
+                min_sunlit_hours=min_sunlit_hours,
+            )
 
-        empty_mask = obs_regime == REGIME_EMPTY
-        clear_mask = obs_regime == REGIME_CLEAR
-        broken_mask = obs_regime == REGIME_BROKEN
-        cloudy_mask = obs_regime == REGIME_CLOUDY
-        all_mask = obs_regime > 0
+            empty_mask = obs_regime == REGIME_EMPTY
+            clear_mask = obs_regime == REGIME_CLEAR
+            broken_mask = obs_regime == REGIME_BROKEN
+            cloudy_mask = obs_regime == REGIME_CLOUDY
+            all_mask = obs_regime > 0
 
-        # Forecast cloud regime, classified independently per product.
-        fcast_reindexed = shift_and_reindex_time(
-            nwp_dayahead_ds[nwp_var].where(nwp_mask).load(),
-            nwp_var,
-            "valid_time",
-            utc_shift=utc_shift,
-        )
-        fcast_csi = compute_clearsky_index(
-            fcast_reindexed,
-            clearsky_reindexed,
-            sunlit_mask,
-        )
-        # Use the HRRR forecast to predict the regime.
-        hrrr_csi = fcast_csi.sel(nwp_source="hrrr")
-        n_hours = hrrr_csi.count(dim="hour")
-        csi_mean = hrrr_csi.mean(dim="hour")
-        csi_stddev = hrrr_csi.std(dim="hour")
-        P_cloudy = -1 * (csi_mean + broken_stddev_weight * csi_stddev - broken_thresh)
+            # Forecast cloud regime, classified independently per product.
+            fcast_reindexed = shift_and_reindex_time(
+                nwp_dayahead_ds[nwp_var].where(nwp_mask).load(),
+                nwp_var,
+                "valid_time",
+                utc_shift=utc_shift,
+            )
+            fcast_csi = compute_clearsky_index(
+                fcast_reindexed,
+                clearsky_reindexed,
+                sunlit_mask,
+            )
+            # Use the HRRR forecast to predict the regime.
+            hrrr_csi = fcast_csi.sel(nwp_source="hrrr")
+            n_hours = hrrr_csi.count(dim="hour")
+            csi_mean = hrrr_csi.mean(dim="hour")
+            csi_stddev = hrrr_csi.std(dim="hour")
+            P_cloudy = -1 * (csi_mean + broken_stddev_weight * csi_stddev - (broken_thresh + broken_thresh_hrrr_correction))
 
-        hrrr_weight = sigmoid(P_cloudy, A=Afactor, alpha=8)
+            hrrr_weight = sigmoid(P_cloudy, A=Afactor, c_1=c_1)
 
-        fcast_regime, fcast_csi_mean, fcast_csi_stddev, fcast_n_hours = classify_cloud_regime(
-            fcast_csi.sel(nwp_source="hrrr"),
-            clear_thresh=clear_thresh,
-            broken_thresh=broken_thresh + broken_thresh_hrrr_correction,
-            broken_stddev_weight=broken_stddev_weight,
-            min_sunlit_hours=min_sunlit_hours,
-        )
+            fcast_regime, _, _, _ = classify_cloud_regime(
+                fcast_csi.sel(nwp_source="hrrr"),
+                clear_thresh=clear_thresh,
+                broken_thresh=broken_thresh + broken_thresh_hrrr_correction,
+                broken_stddev_weight=broken_stddev_weight,
+                min_sunlit_hours=min_sunlit_hours,
+            )
 
-        # Set the increased HRRR weight to 0 when the day classification is clear
-        hrrr_weight_masked = hrrr_weight.where(~(fcast_regime==REGIME_CLEAR))
-        # weights = xr.ones_like(fcast_reindexed.nwp_source)
-        # Apply the HRRR weight to the HRRR product only, and leave the other products at 1.0
-        # Remove the averages from the reindexed dataset so that the weighted average is computed only over the individual products.
-        raw_nwp_reindexed = fcast_reindexed.sel(nwp_source=[i for i in fcast_reindexed.nwp_source.values if i not in ["rrfs_ensmean", "all_ensmean"]])
-        weights = xr.where(raw_nwp_reindexed.nwp_source != "hrrr", 1, 1 + hrrr_weight_masked).fillna(1.0)
+            # Set the increased HRRR weight to 0 when the day classification is clear
+            hrrr_weight_masked = hrrr_weight.where(~(fcast_regime==REGIME_CLEAR))
+            # weights = xr.ones_like(fcast_reindexed.nwp_source)
+            # Apply the HRRR weight to the HRRR product only, and leave the other products at 1.0
+            # Remove the averages from the reindexed dataset so that the weighted average is computed only over the individual products.
+            raw_nwp_reindexed = fcast_reindexed.sel(nwp_source=[i for i in fcast_reindexed.nwp_source.values if i not in ["rrfs_ensmean", "all_ensmean"]])
+            weights = xr.where(raw_nwp_reindexed.nwp_source != "hrrr", 1, 1 + hrrr_weight_masked).fillna(1.0)
 
-        # Map the weights back to valid_time time coordinates, so that the weighted average is computed over the same time dimension as the forecast regime.
-        weights_hourly = weights.broadcast_like(raw_nwp_reindexed)
-        weights_valid_time = undo_shift_and_reindex_time(weights_hourly, "valid_time", utc_shift=utc_shift, year=year_start).fillna(1.0)
+            # Map the weights back to valid_time time coordinates, so that the weighted average is computed over the same time dimension as the forecast regime.
+            weights_hourly = weights.broadcast_like(raw_nwp_reindexed)
+            weights_valid_time = undo_shift_and_reindex_time(weights_hourly, "valid_time", utc_shift=utc_shift, year=year_start).fillna(1.0)
 
-        # Now compute the new weighted average and add it to the nwp_dayahead_ds dataset.
-        hrrr_informed_weighted_mean = nwp_dayahead_ds.sel(nwp_source=weights.nwp_source).weighted(weights_valid_time).mean("nwp_source")
-        hrrr_informed_weighted_mean = hrrr_informed_weighted_mean.expand_dims(nwp_source=["weighted_mean"]).sel(valid_time=nwp_dayahead_ds.valid_time)
-        combine_nwp_ds = xr.concat([nwp_dayahead_ds, hrrr_informed_weighted_mean], dim="nwp_source")
+            # Now compute the new weighted average and add it to the nwp_dayahead_ds dataset.
+            hrrr_informed_weighted_mean = nwp_dayahead_ds.sel(nwp_source=weights.nwp_source).weighted(weights_valid_time).mean("nwp_source")
+            hrrr_informed_weighted_mean = hrrr_informed_weighted_mean.expand_dims(nwp_source=["weighted_mean"]).sel(valid_time=nwp_dayahead_ds.valid_time)
+            combine_nwp_ds = xr.concat([nwp_dayahead_ds, hrrr_informed_weighted_mean], dim="nwp_source")
 
-        nwp_sources_plot = ["all_ensmean", "weighted_mean"]
-        showfliers = False
-        # "nwp_sources_analyze" must match the order of the nwp_source dimension in the nwp_dayahead_ds
-        nwp_sources_analyze = ["hrrr", "rrfs_control", "rrfs_ensmean", "all_ensmean", "rrfs_mem0001", "rrfs_mem0002", "rrfs_mem0003", "rrfs_mem0004", "rrfs_mem0005", "weighted_mean"]
+            nwp_sources_plot = ["all_ensmean", "weighted_mean"]
+            showfliers = False
+            # "nwp_sources_analyze" must match the order of the nwp_source dimension in the nwp_dayahead_ds
+            nwp_sources_analyze = ["hrrr", "rrfs_control", "rrfs_ensmean", "all_ensmean", "rrfs_mem0001", "rrfs_mem0002", "rrfs_mem0003", "rrfs_mem0004", "rrfs_mem0005", "weighted_mean"]
 
-        # Plot the same error whisker plots while masking for different cloud conditions.
-        _, fake_axs = plt.subplots(1, 2)
-        all_stddevs = plot_diurnal_whiskerplot(
-            surfrad_var=surfrad_var,
-            nwp_var=nwp_var,
-            surfrad_ds=surfrad_ds,
-            nwp_ds=combine_nwp_ds,
-            nwp_sources_plot=nwp_sources_plot,
-            nwp_sources_analyze=nwp_sources_analyze,
-            nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
-            surfrad_masks=surfrad_masks,
-            utc_shift=utc_shift,
-            meteo_mask=all_mask,
-            whis=(2.5, 97.5),
-            showfliers=showfliers,
-            axs=fake_axs,
-        )
-        all_stddevs.name = "all"
-        clear_stddevs = plot_diurnal_whiskerplot(
-            surfrad_var=surfrad_var,
-            nwp_var=nwp_var,
-            surfrad_ds=surfrad_ds,
-            nwp_ds=combine_nwp_ds,
-            nwp_sources_plot=nwp_sources_plot,
-            nwp_sources_analyze=nwp_sources_analyze,
-            nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
-            surfrad_masks=surfrad_masks,
-            utc_shift=utc_shift,
-            meteo_mask=clear_mask,
-            orientation="horizontal",
-            num_panels_dim=1,
-            whis=(2.5, 97.5),
-            showfliers=showfliers,
-            axs=fake_axs,
-        )
-        clear_stddevs.name = "clear"
+            # Plot the same error whisker plots while masking for different cloud conditions.
+            _, fake_axs = plt.subplots(1, 2)
+            all_stddevs = plot_diurnal_whiskerplot(
+                surfrad_var=surfrad_var,
+                nwp_var=nwp_var,
+                surfrad_ds=surfrad_ds,
+                nwp_ds=combine_nwp_ds,
+                nwp_sources_plot=nwp_sources_plot,
+                nwp_sources_analyze=nwp_sources_analyze,
+                nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
+                surfrad_masks=surfrad_masks,
+                utc_shift=utc_shift,
+                meteo_mask=all_mask,
+                whis=(2.5, 97.5),
+                showfliers=showfliers,
+                axs=fake_axs,
+            )
+            all_stddevs.name = "all"
+            clear_stddevs = plot_diurnal_whiskerplot(
+                surfrad_var=surfrad_var,
+                nwp_var=nwp_var,
+                surfrad_ds=surfrad_ds,
+                nwp_ds=combine_nwp_ds,
+                nwp_sources_plot=nwp_sources_plot,
+                nwp_sources_analyze=nwp_sources_analyze,
+                nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
+                surfrad_masks=surfrad_masks,
+                utc_shift=utc_shift,
+                meteo_mask=clear_mask,
+                orientation="horizontal",
+                num_panels_dim=1,
+                whis=(2.5, 97.5),
+                showfliers=showfliers,
+                axs=fake_axs,
+            )
+            clear_stddevs.name = "clear"
 
-        # Broken clouds (partly cloudy)
-        broken_stddevs = plot_diurnal_whiskerplot(
-            surfrad_var=surfrad_var,
-            nwp_var=nwp_var,
-            surfrad_ds=surfrad_ds,
-            nwp_ds=combine_nwp_ds,
-            nwp_sources_plot=nwp_sources_plot,
-            nwp_sources_analyze=nwp_sources_analyze,
-            nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
-            surfrad_masks=surfrad_masks,
-            utc_shift=utc_shift,
-            meteo_mask=broken_mask,
-            orientation="horizontal",
-            num_panels_dim=1,
-            whis=(2.5, 97.5),
-            showfliers=showfliers,
-            axs=fake_axs,
-        )
-        broken_stddevs.name = "broken"
+            # Broken clouds (partly cloudy)
+            broken_stddevs = plot_diurnal_whiskerplot(
+                surfrad_var=surfrad_var,
+                nwp_var=nwp_var,
+                surfrad_ds=surfrad_ds,
+                nwp_ds=combine_nwp_ds,
+                nwp_sources_plot=nwp_sources_plot,
+                nwp_sources_analyze=nwp_sources_analyze,
+                nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
+                surfrad_masks=surfrad_masks,
+                utc_shift=utc_shift,
+                meteo_mask=broken_mask,
+                orientation="horizontal",
+                num_panels_dim=1,
+                whis=(2.5, 97.5),
+                showfliers=showfliers,
+                axs=fake_axs,
+            )
+            broken_stddevs.name = "broken"
 
-        # Overcast
-        cloudy_stddevs = plot_diurnal_whiskerplot(
-            surfrad_var=surfrad_var,
-            nwp_var=nwp_var,
-            surfrad_ds=surfrad_ds,
-            nwp_ds=combine_nwp_ds,
-            nwp_sources_plot=nwp_sources_plot,
-            nwp_sources_analyze=nwp_sources_analyze,
-            nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
-            surfrad_masks=surfrad_masks,
-            utc_shift=utc_shift,
-            meteo_mask=cloudy_mask,
-            orientation="horizontal",
-            num_panels_dim=1,
-            whis=(2.5, 97.5),
-            showfliers=showfliers,
-            axs=fake_axs,
-        )
-        cloudy_stddevs.name = "cloudy"
+            # Overcast
+            cloudy_stddevs = plot_diurnal_whiskerplot(
+                surfrad_var=surfrad_var,
+                nwp_var=nwp_var,
+                surfrad_ds=surfrad_ds,
+                nwp_ds=combine_nwp_ds,
+                nwp_sources_plot=nwp_sources_plot,
+                nwp_sources_analyze=nwp_sources_analyze,
+                nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
+                surfrad_masks=surfrad_masks,
+                utc_shift=utc_shift,
+                meteo_mask=cloudy_mask,
+                orientation="horizontal",
+                num_panels_dim=1,
+                whis=(2.5, 97.5),
+                showfliers=showfliers,
+                axs=fake_axs,
+            )
+            cloudy_stddevs.name = "cloudy"
 
-        error_stddevs_conditions = xr.merge([all_stddevs, clear_stddevs, broken_stddevs, cloudy_stddevs]).assign_coords(location=surfrad_sitename).expand_dims("location")
-        stddev_list.append(error_stddevs_conditions)
+            error_stddevs_conditions = xr.merge([all_stddevs, clear_stddevs, broken_stddevs, cloudy_stddevs]).assign_coords(location=surfrad_sitename).expand_dims("location")
+            stddev_list.append(error_stddevs_conditions)
 
-    error_stddevs_conditions = xr.combine_by_coords(stddev_list)
-    error_stddevs_conditions.to_dataframe().to_csv(f"data/figure_outputs/error_all_cloud_conditions_HRRRweighted_Afactor_{Afactor}.csv")
+        error_stddevs_conditions = xr.combine_by_coords(stddev_list)
+        error_stddevs_conditions.to_dataframe().to_csv(f"data/figure_outputs/error_all_cloud_conditions_HRRRweighted_Afactor_{Afactor}_c1_{c_1}.csv")
 
-    # %% 
+    # %%
+    Afactor = 4.0
+    for c_1 in [1.0, 2.0, 4.0, 8.0, 16.0]:
+        assignments_list = []
+        stddev_list = []
+        for surfrad_sitename in surfrad_sitenames_nondesert:
+            print(f"Processing {surfrad_sitename.upper()}")
+            utc_shift = utc_shift_dict[surfrad_sitename]
+
+            surfrad_ds, surfrad_masks = load_and_mask_surfrad(
+                load_path,
+                surfrad_sitename,
+                data_datetime_start,
+                data_datetime_end,
+            )
+            surfrad_ds = surfrad_ds.load()
+
+            # Select the site. The "location" coordinate is dropped because
+            # reindex_dataset reduces the coordinates it re-adds with a mean,
+            # which cannot be applied to a string coordinate.
+            site_nwp_ds = nwp_ds.sel(location=surfrad_sitename).drop_vars("location")
+            site_nwp_masks = nwp_masks.sel(location=surfrad_sitename).drop_vars("location")
+
+            # Collapse the forecast time dimension so the forecasts appear as
+            # a timeseries. The f020-f044 window is 24 hours wide and the
+            # record holds a single 12Z cycle per day, so each valid time
+            # belongs to exactly one cycle and this picks that cycle's value.
+            nwp_dayahead_ds = site_nwp_ds.sel(nwp_source=products)
+            nwp_dayahead_ds = nwp_dayahead_ds.sum(dim="time", min_count=1).load()
+
+            # Add an ensemble average for the RRFS forecasts.
+            rrfs_mems = [i for i in list(nwp_dayahead_ds.nwp_source.values) if i != "hrrr"]
+            nwp_dayahead_ds, rrfsmems_mask = compute_nwp_ensemble_averages(
+                nwp_dayahead_ds,
+                rrfs_mems,
+                ens_name="rrfs_ensmean",
+                count_threshold=6,
+            )
+            nwp_dayahead_ds, rrfsmems_mask = compute_nwp_ensemble_averages(
+                nwp_dayahead_ds,
+                list(nwp_dayahead_ds.nwp_source.values),
+                ens_name="all_ensmean",
+                count_threshold=6,
+            )
+
+            nwp_mask = site_nwp_masks[nwp_var].sum(dim="time")
+            obs_mask = surfrad_masks[surfrad_var]
+
+            surfrad_ds = surfrad_ds.where(nwp_mask > 0) # Mask identically to observations
+
+            # The sunlit mask, in local time, shared by both sides.
+            surfrad_sunlit = shift_and_reindex_time(
+                surfrad_ds[surfrad_var].where(obs_mask).load(),
+                # surfrad_ds[surfrad_var].where(obs_mask & (nwp_mask > 0)).load(),
+                surfrad_var,
+                "valid_time",
+                utc_shift=utc_shift,
+            )
+            sunlit_mask = surfrad_sunlit.zenith < sunlit_zenith
+            # The clear-sky reference is a coordinate of the observations
+            # rather than a data variable, so it is passed with the
+            # observations' own variable name. A coordinate selected on its
+            # own is carried along as a coordinate of itself, which would put
+            # two identically named columns into the frame that
+            # reindex_dataset builds and cannot be converted back to xarray.
+            clearsky_reindexed = shift_and_reindex_time(
+                surfrad_ds[surfrad_clearsky_var].where(obs_mask).load(),
+                surfrad_var,
+                "valid_time",
+                utc_shift=utc_shift,
+            )
+
+            # Observed cloud regime, the reference classification.
+            obs_csi = compute_clearsky_index(
+                surfrad_sunlit,
+                clearsky_reindexed,
+                sunlit_mask,
+            )
+            obs_regime, obs_csi_mean, obs_csi_stddev, obs_n_hours = classify_cloud_regime(
+                obs_csi,
+                clear_thresh=clear_thresh,
+                broken_thresh=broken_thresh,
+                broken_stddev_weight=broken_stddev_weight,
+                min_sunlit_hours=min_sunlit_hours,
+            )
+
+            empty_mask = obs_regime == REGIME_EMPTY
+            clear_mask = obs_regime == REGIME_CLEAR
+            broken_mask = obs_regime == REGIME_BROKEN
+            cloudy_mask = obs_regime == REGIME_CLOUDY
+            all_mask = obs_regime > 0
+
+            # Forecast cloud regime, classified independently per product.
+            fcast_reindexed = shift_and_reindex_time(
+                nwp_dayahead_ds[nwp_var].where(nwp_mask).load(),
+                nwp_var,
+                "valid_time",
+                utc_shift=utc_shift,
+            )
+            fcast_csi = compute_clearsky_index(
+                fcast_reindexed,
+                clearsky_reindexed,
+                sunlit_mask,
+            )
+            # Use the HRRR forecast to predict the regime.
+            hrrr_csi = fcast_csi.sel(nwp_source="hrrr")
+            n_hours = hrrr_csi.count(dim="hour")
+            csi_mean = hrrr_csi.mean(dim="hour")
+            csi_stddev = hrrr_csi.std(dim="hour")
+            P_cloudy = -1 * (csi_mean + broken_stddev_weight * csi_stddev - (broken_thresh + broken_thresh_hrrr_correction))
+
+            hrrr_weight = sigmoid(P_cloudy, A=Afactor, c_1=c_1)
+
+            fcast_regime, _, _, _ = classify_cloud_regime(
+                fcast_csi.sel(nwp_source="hrrr"),
+                clear_thresh=clear_thresh,
+                broken_thresh=broken_thresh + broken_thresh_hrrr_correction,
+                broken_stddev_weight=broken_stddev_weight,
+                min_sunlit_hours=min_sunlit_hours,
+            )
+
+            # Set the increased HRRR weight to 0 when the day classification is clear
+            hrrr_weight_masked = hrrr_weight.where(~(fcast_regime==REGIME_CLEAR))
+            # weights = xr.ones_like(fcast_reindexed.nwp_source)
+            # Apply the HRRR weight to the HRRR product only, and leave the other products at 1.0
+            # Remove the averages from the reindexed dataset so that the weighted average is computed only over the individual products.
+            raw_nwp_reindexed = fcast_reindexed.sel(nwp_source=[i for i in fcast_reindexed.nwp_source.values if i not in ["rrfs_ensmean", "all_ensmean"]])
+            weights = xr.where(raw_nwp_reindexed.nwp_source != "hrrr", 1, 1 + hrrr_weight_masked).fillna(1.0)
+
+            # Map the weights back to valid_time time coordinates, so that the weighted average is computed over the same time dimension as the forecast regime.
+            weights_hourly = weights.broadcast_like(raw_nwp_reindexed)
+            weights_valid_time = undo_shift_and_reindex_time(weights_hourly, "valid_time", utc_shift=utc_shift, year=year_start).fillna(1.0)
+
+            # Now compute the new weighted average and add it to the nwp_dayahead_ds dataset.
+            hrrr_informed_weighted_mean = nwp_dayahead_ds.sel(nwp_source=weights.nwp_source).weighted(weights_valid_time).mean("nwp_source")
+            hrrr_informed_weighted_mean = hrrr_informed_weighted_mean.expand_dims(nwp_source=["weighted_mean"]).sel(valid_time=nwp_dayahead_ds.valid_time)
+            combine_nwp_ds = xr.concat([nwp_dayahead_ds, hrrr_informed_weighted_mean], dim="nwp_source")
+
+            nwp_sources_plot = ["all_ensmean", "weighted_mean"]
+            showfliers = False
+            # "nwp_sources_analyze" must match the order of the nwp_source dimension in the nwp_dayahead_ds
+            nwp_sources_analyze = ["hrrr", "rrfs_control", "rrfs_ensmean", "all_ensmean", "rrfs_mem0001", "rrfs_mem0002", "rrfs_mem0003", "rrfs_mem0004", "rrfs_mem0005", "weighted_mean"]
+
+            # Plot the same error whisker plots while masking for different cloud conditions.
+            _, fake_axs = plt.subplots(1, 2)
+            all_stddevs = plot_diurnal_whiskerplot(
+                surfrad_var=surfrad_var,
+                nwp_var=nwp_var,
+                surfrad_ds=surfrad_ds,
+                nwp_ds=combine_nwp_ds,
+                nwp_sources_plot=nwp_sources_plot,
+                nwp_sources_analyze=nwp_sources_analyze,
+                nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
+                surfrad_masks=surfrad_masks,
+                utc_shift=utc_shift,
+                meteo_mask=all_mask,
+                whis=(2.5, 97.5),
+                showfliers=showfliers,
+                axs=fake_axs,
+            )
+            all_stddevs.name = "all"
+            clear_stddevs = plot_diurnal_whiskerplot(
+                surfrad_var=surfrad_var,
+                nwp_var=nwp_var,
+                surfrad_ds=surfrad_ds,
+                nwp_ds=combine_nwp_ds,
+                nwp_sources_plot=nwp_sources_plot,
+                nwp_sources_analyze=nwp_sources_analyze,
+                nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
+                surfrad_masks=surfrad_masks,
+                utc_shift=utc_shift,
+                meteo_mask=clear_mask,
+                orientation="horizontal",
+                num_panels_dim=1,
+                whis=(2.5, 97.5),
+                showfliers=showfliers,
+                axs=fake_axs,
+            )
+            clear_stddevs.name = "clear"
+
+            # Broken clouds (partly cloudy)
+            broken_stddevs = plot_diurnal_whiskerplot(
+                surfrad_var=surfrad_var,
+                nwp_var=nwp_var,
+                surfrad_ds=surfrad_ds,
+                nwp_ds=combine_nwp_ds,
+                nwp_sources_plot=nwp_sources_plot,
+                nwp_sources_analyze=nwp_sources_analyze,
+                nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
+                surfrad_masks=surfrad_masks,
+                utc_shift=utc_shift,
+                meteo_mask=broken_mask,
+                orientation="horizontal",
+                num_panels_dim=1,
+                whis=(2.5, 97.5),
+                showfliers=showfliers,
+                axs=fake_axs,
+            )
+            broken_stddevs.name = "broken"
+
+            # Overcast
+            cloudy_stddevs = plot_diurnal_whiskerplot(
+                surfrad_var=surfrad_var,
+                nwp_var=nwp_var,
+                surfrad_ds=surfrad_ds,
+                nwp_ds=combine_nwp_ds,
+                nwp_sources_plot=nwp_sources_plot,
+                nwp_sources_analyze=nwp_sources_analyze,
+                nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
+                surfrad_masks=surfrad_masks,
+                utc_shift=utc_shift,
+                meteo_mask=cloudy_mask,
+                orientation="horizontal",
+                num_panels_dim=1,
+                whis=(2.5, 97.5),
+                showfliers=showfliers,
+                axs=fake_axs,
+            )
+            cloudy_stddevs.name = "cloudy"
+
+            error_stddevs_conditions = xr.merge([all_stddevs, clear_stddevs, broken_stddevs, cloudy_stddevs]).assign_coords(location=surfrad_sitename).expand_dims("location")
+            stddev_list.append(error_stddevs_conditions)
+
+        error_stddevs_conditions = xr.combine_by_coords(stddev_list)
+        error_stddevs_conditions.to_dataframe().to_csv(f"data/figure_outputs/error_all_cloud_conditions_HRRRweighted_Afactor_{Afactor}_c1_{c_1}.csv")
+
+    # %%
+
+    Afactor = 4.0
+    c_1 = 8.0
+    for c_2 in [0.8, 0.85, 0.9, 0.92, 0.94, 1.0, 1.1]:
+        assignments_list = []
+        stddev_list = []
+        for surfrad_sitename in surfrad_sitenames_nondesert:
+            print(f"Processing {surfrad_sitename.upper()}")
+            utc_shift = utc_shift_dict[surfrad_sitename]
+
+            surfrad_ds, surfrad_masks = load_and_mask_surfrad(
+                load_path,
+                surfrad_sitename,
+                data_datetime_start,
+                data_datetime_end,
+            )
+            surfrad_ds = surfrad_ds.load()
+
+            # Select the site. The "location" coordinate is dropped because
+            # reindex_dataset reduces the coordinates it re-adds with a mean,
+            # which cannot be applied to a string coordinate.
+            site_nwp_ds = nwp_ds.sel(location=surfrad_sitename).drop_vars("location")
+            site_nwp_masks = nwp_masks.sel(location=surfrad_sitename).drop_vars("location")
+
+            # Collapse the forecast time dimension so the forecasts appear as
+            # a timeseries. The f020-f044 window is 24 hours wide and the
+            # record holds a single 12Z cycle per day, so each valid time
+            # belongs to exactly one cycle and this picks that cycle's value.
+            nwp_dayahead_ds = site_nwp_ds.sel(nwp_source=products)
+            nwp_dayahead_ds = nwp_dayahead_ds.sum(dim="time", min_count=1).load()
+
+            # Add an ensemble average for the RRFS forecasts.
+            rrfs_mems = [i for i in list(nwp_dayahead_ds.nwp_source.values) if i != "hrrr"]
+            nwp_dayahead_ds, rrfsmems_mask = compute_nwp_ensemble_averages(
+                nwp_dayahead_ds,
+                rrfs_mems,
+                ens_name="rrfs_ensmean",
+                count_threshold=6,
+            )
+            nwp_dayahead_ds, rrfsmems_mask = compute_nwp_ensemble_averages(
+                nwp_dayahead_ds,
+                list(nwp_dayahead_ds.nwp_source.values),
+                ens_name="all_ensmean",
+                count_threshold=6,
+            )
+
+            nwp_mask = site_nwp_masks[nwp_var].sum(dim="time")
+            obs_mask = surfrad_masks[surfrad_var]
+
+            surfrad_ds = surfrad_ds.where(nwp_mask > 0) # Mask identically to observations
+
+            # The sunlit mask, in local time, shared by both sides.
+            surfrad_sunlit = shift_and_reindex_time(
+                surfrad_ds[surfrad_var].where(obs_mask).load(),
+                # surfrad_ds[surfrad_var].where(obs_mask & (nwp_mask > 0)).load(),
+                surfrad_var,
+                "valid_time",
+                utc_shift=utc_shift,
+            )
+            sunlit_mask = surfrad_sunlit.zenith < sunlit_zenith
+            # The clear-sky reference is a coordinate of the observations
+            # rather than a data variable, so it is passed with the
+            # observations' own variable name. A coordinate selected on its
+            # own is carried along as a coordinate of itself, which would put
+            # two identically named columns into the frame that
+            # reindex_dataset builds and cannot be converted back to xarray.
+            clearsky_reindexed = shift_and_reindex_time(
+                surfrad_ds[surfrad_clearsky_var].where(obs_mask).load(),
+                surfrad_var,
+                "valid_time",
+                utc_shift=utc_shift,
+            )
+
+            # Observed cloud regime, the reference classification.
+            obs_csi = compute_clearsky_index(
+                surfrad_sunlit,
+                clearsky_reindexed,
+                sunlit_mask,
+            )
+            obs_regime, obs_csi_mean, obs_csi_stddev, obs_n_hours = classify_cloud_regime(
+                obs_csi,
+                clear_thresh=clear_thresh,
+                broken_thresh=broken_thresh,
+                broken_stddev_weight=broken_stddev_weight,
+                min_sunlit_hours=min_sunlit_hours,
+            )
+
+            empty_mask = obs_regime == REGIME_EMPTY
+            clear_mask = obs_regime == REGIME_CLEAR
+            broken_mask = obs_regime == REGIME_BROKEN
+            cloudy_mask = obs_regime == REGIME_CLOUDY
+            all_mask = obs_regime > 0
+
+            # Forecast cloud regime, classified independently per product.
+            fcast_reindexed = shift_and_reindex_time(
+                nwp_dayahead_ds[nwp_var].where(nwp_mask).load(),
+                nwp_var,
+                "valid_time",
+                utc_shift=utc_shift,
+            )
+            fcast_csi = compute_clearsky_index(
+                fcast_reindexed,
+                clearsky_reindexed,
+                sunlit_mask,
+            )
+            # Use the HRRR forecast to predict the regime.
+            hrrr_csi = fcast_csi.sel(nwp_source="hrrr")
+            n_hours = hrrr_csi.count(dim="hour")
+            csi_mean = hrrr_csi.mean(dim="hour")
+            csi_stddev = hrrr_csi.std(dim="hour")
+            P_cloudy = c_2 - (csi_mean + broken_stddev_weight * csi_stddev)
+
+            hrrr_weight = sigmoid(P_cloudy, A=Afactor, c_1=c_1)
+
+            fcast_regime, _, _, _ = classify_cloud_regime(
+                fcast_csi.sel(nwp_source="hrrr"),
+                clear_thresh=clear_thresh,
+                broken_thresh=broken_thresh + broken_thresh_hrrr_correction,
+                broken_stddev_weight=broken_stddev_weight,
+                min_sunlit_hours=min_sunlit_hours,
+            )
+
+            # Set the increased HRRR weight to 0 when the day classification is clear
+            hrrr_weight_masked = hrrr_weight.where(~(fcast_regime==REGIME_CLEAR))
+            # weights = xr.ones_like(fcast_reindexed.nwp_source)
+            # Apply the HRRR weight to the HRRR product only, and leave the other products at 1.0
+            # Remove the averages from the reindexed dataset so that the weighted average is computed only over the individual products.
+            raw_nwp_reindexed = fcast_reindexed.sel(nwp_source=[i for i in fcast_reindexed.nwp_source.values if i not in ["rrfs_ensmean", "all_ensmean"]])
+            weights = xr.where(raw_nwp_reindexed.nwp_source != "hrrr", 1, 1 + hrrr_weight_masked).fillna(1.0)
+
+            # Map the weights back to valid_time time coordinates, so that the weighted average is computed over the same time dimension as the forecast regime.
+            weights_hourly = weights.broadcast_like(raw_nwp_reindexed)
+            weights_valid_time = undo_shift_and_reindex_time(weights_hourly, "valid_time", utc_shift=utc_shift, year=year_start).fillna(1.0)
+
+            # Now compute the new weighted average and add it to the nwp_dayahead_ds dataset.
+            hrrr_informed_weighted_mean = nwp_dayahead_ds.sel(nwp_source=weights.nwp_source).weighted(weights_valid_time).mean("nwp_source")
+            hrrr_informed_weighted_mean = hrrr_informed_weighted_mean.expand_dims(nwp_source=["weighted_mean"]).sel(valid_time=nwp_dayahead_ds.valid_time)
+            combine_nwp_ds = xr.concat([nwp_dayahead_ds, hrrr_informed_weighted_mean], dim="nwp_source")
+
+            nwp_sources_plot = ["all_ensmean", "weighted_mean"]
+            showfliers = False
+            # "nwp_sources_analyze" must match the order of the nwp_source dimension in the nwp_dayahead_ds
+            nwp_sources_analyze = ["hrrr", "rrfs_control", "rrfs_ensmean", "all_ensmean", "rrfs_mem0001", "rrfs_mem0002", "rrfs_mem0003", "rrfs_mem0004", "rrfs_mem0005", "weighted_mean"]
+
+            # Plot the same error whisker plots while masking for different cloud conditions.
+            _, fake_axs = plt.subplots(1, 2)
+            all_stddevs = plot_diurnal_whiskerplot(
+                surfrad_var=surfrad_var,
+                nwp_var=nwp_var,
+                surfrad_ds=surfrad_ds,
+                nwp_ds=combine_nwp_ds,
+                nwp_sources_plot=nwp_sources_plot,
+                nwp_sources_analyze=nwp_sources_analyze,
+                nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
+                surfrad_masks=surfrad_masks,
+                utc_shift=utc_shift,
+                meteo_mask=all_mask,
+                whis=(2.5, 97.5),
+                showfliers=showfliers,
+                axs=fake_axs,
+            )
+            all_stddevs.name = "all"
+            clear_stddevs = plot_diurnal_whiskerplot(
+                surfrad_var=surfrad_var,
+                nwp_var=nwp_var,
+                surfrad_ds=surfrad_ds,
+                nwp_ds=combine_nwp_ds,
+                nwp_sources_plot=nwp_sources_plot,
+                nwp_sources_analyze=nwp_sources_analyze,
+                nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
+                surfrad_masks=surfrad_masks,
+                utc_shift=utc_shift,
+                meteo_mask=clear_mask,
+                orientation="horizontal",
+                num_panels_dim=1,
+                whis=(2.5, 97.5),
+                showfliers=showfliers,
+                axs=fake_axs,
+            )
+            clear_stddevs.name = "clear"
+
+            # Broken clouds (partly cloudy)
+            broken_stddevs = plot_diurnal_whiskerplot(
+                surfrad_var=surfrad_var,
+                nwp_var=nwp_var,
+                surfrad_ds=surfrad_ds,
+                nwp_ds=combine_nwp_ds,
+                nwp_sources_plot=nwp_sources_plot,
+                nwp_sources_analyze=nwp_sources_analyze,
+                nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
+                surfrad_masks=surfrad_masks,
+                utc_shift=utc_shift,
+                meteo_mask=broken_mask,
+                orientation="horizontal",
+                num_panels_dim=1,
+                whis=(2.5, 97.5),
+                showfliers=showfliers,
+                axs=fake_axs,
+            )
+            broken_stddevs.name = "broken"
+
+            # Overcast
+            cloudy_stddevs = plot_diurnal_whiskerplot(
+                surfrad_var=surfrad_var,
+                nwp_var=nwp_var,
+                surfrad_ds=surfrad_ds,
+                nwp_ds=combine_nwp_ds,
+                nwp_sources_plot=nwp_sources_plot,
+                nwp_sources_analyze=nwp_sources_analyze,
+                nwp_masks=nwp_masks.sel(location=surfrad_sitename).drop_vars("location"),
+                surfrad_masks=surfrad_masks,
+                utc_shift=utc_shift,
+                meteo_mask=cloudy_mask,
+                orientation="horizontal",
+                num_panels_dim=1,
+                whis=(2.5, 97.5),
+                showfliers=showfliers,
+                axs=fake_axs,
+            )
+            cloudy_stddevs.name = "cloudy"
+
+            error_stddevs_conditions = xr.merge([all_stddevs, clear_stddevs, broken_stddevs, cloudy_stddevs]).assign_coords(location=surfrad_sitename).expand_dims("location")
+            stddev_list.append(error_stddevs_conditions)
+
+        error_stddevs_conditions = xr.combine_by_coords(stddev_list)
+        error_stddevs_conditions.to_dataframe().to_csv(f"data/figure_outputs/error_all_cloud_conditions_HRRRweighted_Afactor_{Afactor}_c1_{c_1}_c2_{c_2}.csv")
+
+    # %%
+
     # Verify against the current error analysis data
     current_data = pd.read_csv("data/figure_outputs/error_all_cloud_conditions.csv")
 
