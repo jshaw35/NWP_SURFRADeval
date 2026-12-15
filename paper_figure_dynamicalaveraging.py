@@ -76,7 +76,6 @@ if __name__ == "__main__":
 
         for ax, location, letter in zip(axes, locations, panel_letters):
             location_data = Afactor_df.loc[(Afactor_df["location"] == location) & (Afactor_df["variable"] == plot_variable)]
-            # location_data = location_data.loc[location_data["c1"] == c1]  # Filter for c1 = 8
 
             x0 = 0
             xticks = []
@@ -135,7 +134,6 @@ if __name__ == "__main__":
 
         for ax, location, letter in zip(axes, locations, panel_letters):
             location_data = Afactor_df.loc[(Afactor_df["location"] == location) & (Afactor_df["variable"] == plot_variable)]
-            # location_data = location_data.loc[location_data["c1"] == c1]  # Filter for c1 = 8
 
             x0 = 0
             xticks = []

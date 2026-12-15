@@ -273,9 +273,8 @@ def reindex_dataset(
                 _extra_coord
             ) in _coord_da.coords:  # Remove extra dimensions before re-adding
                 if _extra_coord not in ds[_coord].coords:
-                    # Unclear how best to reduce dimensions if masking is present
+                    # reduce dimensions if masking is present
                     _coord_da = _coord_da.mean(dim=_extra_coord)
-                    # _coord_da = _coord_da.isel({_extra_coord:0}).drop_vars(_extra_coord)
 
             ds_out = ds_out.assign_coords({_coord: _coord_da})
     return ds_out
